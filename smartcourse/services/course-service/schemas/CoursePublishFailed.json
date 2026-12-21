@@ -1,0 +1,12 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CoursePublishFailed",
+  "description": "The publish workflow failed and the course went back to its previous status.",
+  "type": "object",
+  "properties": {
+    "course_id": { "type": "string", "format": "uuid" },
+    "instructor_id": { "type": "string", "format": "uuid" },
+    "reason": { "type": "string" }
+  },
+  "required": ["course_id", "instructor_id", "reason"]
+}

@@ -21,6 +21,7 @@ Docker builds use `smartcourse/` as the build context so the replaced module is 
 | `httpclient` | Client that adds the internal key to every request, and `FetchInternal` for service-to-service GETs (a 404 is a normal "not found" result) |
 | `httpserver` | `Run` serves several `http.Server`s (public and internal) and shuts them down together on context cancel |
 | `logger` | Structured JSON `slog` logger tagged with the service name |
+| `kafka` | `Publisher`: the Kafka implementation of `outbox.Publisher` (franz-go client, Schema Registry framing). Takes a `Config` struct and never reads the environment |
 | `outbox` | `Event`, `NewEvent`, `Insert` (inside the caller's transaction), `Relay` and the `Publisher` interface with `LogPublisher` |
 
 ### Service layers
@@ -149,7 +150,7 @@ sequenceDiagram
     E-->>C: 201 enrollment
     loop every OUTBOX_POLL_INTERVAL
         R->>D: claim unprocessed rows (FOR UPDATE SKIP LOCKED)
-        R->>R: publish event (logged today)
+        R->>R: publish event (Kafka when configured, otherwise logged)
         R->>D: set processed_at
     end
 ```
@@ -220,7 +221,7 @@ sequenceDiagram
 
 ### 3.4 Outbox events that exist today
 
-Every event is written in the same transaction as the change it describes and delivered at least once by the service's relay, which currently logs it. There are no consumers yet.
+Every event is written in the same transaction as the change it describes and delivered at least once by the service's relay. With `KAFKA_BROKERS` set the relay publishes to Kafka (3.5); otherwise it logs the event. There are no consumers yet (Planned).
 
 | Event | Aggregate | Emitted by | When | Payload |
 |---|---|---|---|---|
@@ -230,6 +231,37 @@ Every event is written in the same transaction as the change it describes and de
 | `CoursePublishFailed` | `course` | course-service (`RevertPublishing`) | publishing rolled back | `course_id`, `instructor_id`, `reason` |
 | `EnrollmentCreated` | `enrollment` | enrollment-service | enrolled | `enrollment_id`, `student_id`, `course_id`, `status` |
 | `EnrollmentCancelled` | `enrollment` | enrollment-service | cancelled | `enrollment_id`, `student_id`, `course_id`, `status` |
+
+### 3.5 Kafka publishing
+
+```mermaid
+sequenceDiagram
+    participant R as Outbox relay
+    participant D as service schema
+    participant S as Schema Registry
+    participant K as Kafka
+
+    R->>D: BEGIN, claim unprocessed rows (FOR UPDATE SKIP LOCKED)
+    loop each row in created_at order
+        R->>S: register schema for subject (first use of the event type only)
+        S-->>R: schema id
+        R->>K: produce record, acks=all, wait for the ack
+        K-->>R: ack, or an error that stops the batch
+    end
+    R->>D: set processed_at for the acknowledged rows, COMMIT
+```
+
+| Part | Value |
+|---|---|
+| Topic | One per aggregate: `user-events`, `course-events`, `enrollment-events` (3 partitions, replication 1 in development) |
+| Key | `aggregate_id`. One aggregate's events stay in order within a partition. For enrollments the aggregate is the enrollment, so ordering is per enrollment, not per student or course |
+| Value | Confluent wire format: magic byte `0`, 4-byte schema id, then the JSON payload |
+| Schema subject | `<topic>-<EventType>`, for example `course-events-CoursePublished` (JSON Schema, one subject per event type because a topic carries several) |
+| Headers | `event_id`, `event_type`, `aggregate_type`, `aggregate_id`, `created_at` (RFC 3339), `source` (service name). Built in one function so another header, such as a trace context, can be added in one place |
+
+Schemas live in each service's `schemas/` directory (one `<EventType>.json` file per event, embedded with `go:embed`) and are registered lazily on first publish. Unit tests check that every payload struct validates against its schema; nothing is validated at runtime.
+
+`Publish` returns nil only when the broker acknowledged exactly that record (`acks=all`, idempotent producer, 10 second timeout); any other outcome is an error. The relay marks a row processed only after that, so a failure leaves the row and every later row unprocessed and the next poll retries in order.
 
 ## 4. Course status state machine
 
@@ -264,6 +296,8 @@ stateDiagram-v2
 
 **Deferrable positions with shifting.** Module and lesson positions are kept contiguous by the repository, not by the client. Each create, move or delete runs in one transaction that first locks the parent row (`SELECT ... FOR UPDATE` on the course or module), so concurrent reorders serialise. Creating at position p shifts later siblings up by one, moving shifts only the range between the old and new position, and deleting shifts later siblings down. A position outside 1..count+1 (create) or 1..count (move) is a `PositionOutOfRangeError`, returned as 400. The unique constraints are deferrable so the intermediate states of a shift (and swaps) are allowed; they are still checked at commit, and a surviving duplicate maps to `PositionConflictError` (409) as a safety net. Courses that already had gaps are not renumbered; the range rules compare against the actual count.
 
+**Kafka publishing behind the existing `Publisher` seam.** The relay did not change: it already marks a row processed only after `Publish` returns. The Kafka publisher is built by each service from its own config (`KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL`), because the shared library does not read the environment. franz-go was chosen over kafka-go because it is pure Go (the builds use `CGO_ENABLED=0`, which rules out the cgo-based Confluent client) and its producer is idempotent with `acks=all` by default. Messages are JSON with a registered JSON Schema rather than Avro, because the outbox payload is already JSON and no translation layer is needed. Kafka runs in KRaft mode with broker topic auto-creation off; a one-shot job creates the topics, so a typo in a topic name fails instead of creating a stray topic.
+
 **Atomic seat reservation.** Seats live in `course_seats` and are taken with one conditional UPDATE inside the enrollment transaction, so concurrent enrollments cannot exceed the limit, and a failure after the reservation rolls the seat back. A capacity change is picked up on the next enrollment and never drops below the seats already taken.
 
 **Per-service Liquibase jobs.** Each service has its own changelog set and a one-shot Liquibase container that creates the schema and applies only that service's changes, with the tracking tables in the same schema. Services start only after their own job succeeds.
@@ -275,3 +309,8 @@ stateDiagram-v2
 - Publishing a ready course moves it to `publishing`, so enrollment is closed until the workflow finishes or rolls back; existing enrollments are not affected.
 - Ready courses can be edited, including their modules and lessons, without republishing.
 - One PostgreSQL instance hosts all schemas for development; separation is logical, not physical.
+- Kafka delivery is at least once: if a service dies after the broker acknowledged a record but before the relay committed `processed_at`, the event is sent again. Consumers must deduplicate on the `event_id` header (Planned).
+- A permanently failing event (for example a schema the registry rejects) blocks that service's outbox: the relay retries it every poll and logs each failure, and later events wait behind it so order is kept. Dead-lettering would need an attempts column and a migration and is not built. There is no backoff beyond the poll interval.
+- While Kafka is down the relay holds its batch transaction (and the row locks) open while each attempt runs. The publish timeout is 10 seconds; when a broker that was connected disappears, a failed attempt was observed to take about 20 seconds, so errors are logged roughly every 20 seconds. Both stay under the relay's 30 second batch timeout.
+- The Schema Registry image (`confluentinc/cp-schema-registry`) is under the Confluent Community License, not an open-source license. It is used here for development; check the license before using it in a product that competes with Confluent's offerings.
+- The single Kafka node has no data volume, so `docker compose down` discards topics and registered schemas; `docker compose stop` and `start` keep them. Replication factor 1 and plaintext listeners are for development only.

@@ -1,6 +1,6 @@
 # SmartCourse
 
-SmartCourse is the backend of a course delivery platform. Instructors create courses with modules and lessons and publish them; students enroll in published courses; administrators create user accounts. It is built as three independent Go services (user, course, enrollment) that share one PostgreSQL server but never share tables. Course publishing runs as a Temporal workflow, and every service emits domain events through a transactional outbox.
+SmartCourse is the backend of a course delivery platform. Instructors create courses with modules and lessons and publish them; students enroll in published courses; administrators create user accounts. It is built as three independent Go services (user, course, enrollment) that share one PostgreSQL server but never share tables. Course publishing runs as a Temporal workflow, and every service emits domain events through a transactional outbox whose relay publishes them to Kafka.
 
 ## Architecture
 
@@ -32,7 +32,10 @@ flowchart LR
     end
 
     temporal[Temporal server :7233 / UI :8233]
-    common[[libs/common: auth, errors, httpclient, httpserver, logger, outbox]]
+    kafka[[Kafka :29092 on the host]]
+    registry[Schema Registry :8085]
+    kui[Kafka UI :8090]
+    common[[libs/common: auth, errors, httpclient, httpserver, logger, outbox, kafka]]
 
     client --> u_pub
     client --> c_pub
@@ -43,6 +46,15 @@ flowchart LR
     us --> s_user
     cs --> s_course
     es --> s_enroll
+    u_relay -- user-events --> kafka
+    c_relay -- course-events --> kafka
+    e_relay -- enrollment-events --> kafka
+    u_relay -.-> registry
+    c_relay -.-> registry
+    e_relay -.-> registry
+    registry --- kafka
+    kui --> kafka
+    kui --> registry
     us -.- common
     cs -.- common
     es -.- common
@@ -52,9 +64,9 @@ Only the public ports are published to the host. The internal ports serve `/inte
 
 ## Tech stack
 
-Go 1.26, Gin, GORM, PostgreSQL 15, Liquibase (one changelog set per service), JWT (HS256) with refresh-token rotation, Temporal Go SDK (course-service), Docker Compose.
+Go 1.26, Gin, GORM, PostgreSQL 15, Liquibase (one changelog set per service), JWT (HS256) with refresh-token rotation, Temporal Go SDK (course-service), Apache Kafka in KRaft mode with the franz-go client, Confluent Schema Registry (JSON Schema), Kafka UI, Docker Compose.
 
-Planned (Week 3): Kafka event publishing, background workers, analytics, observability (logs, tracing, metrics).
+Planned (Week 3): Kafka consumers and background workers, analytics, observability (logs, tracing, metrics).
 
 ## Setup
 
@@ -64,7 +76,7 @@ Prerequisites: Docker with Compose. Go 1.26 is only needed to run the tests outs
 docker compose up --build
 ```
 
-This starts PostgreSQL, one Liquibase job per service (applies that service's migrations and exits), the three services and a Temporal dev server. The first build downloads the PostgreSQL JDBC driver, so it needs internet access.
+This starts PostgreSQL, one Liquibase job per service (applies that service's migrations and exits), Kafka with a one-shot job that creates the topics, the Schema Registry, Kafka UI, the three services and a Temporal dev server. The services wait for the registry to be healthy and the topics to exist. The first build downloads the PostgreSQL JDBC driver, so it needs internet access.
 
 | Component | Host port | Notes |
 |---|---|---|
@@ -74,8 +86,11 @@ This starts PostgreSQL, one Liquibase job per service (applies that service's mi
 | PostgreSQL | 5432 | user `postgres`, password `password`, database `smartcourse_db` |
 | Temporal gRPC | 7233 | course-service connects to `temporal:7233` |
 | Temporal UI | 8233 | http://localhost:8233 |
+| Kafka | 29092 | host listener; containers use `kafka:9092`. Topics `user-events`, `course-events`, `enrollment-events` (3 partitions, replication 1), created by `kafka-init`; broker auto-creation is off |
+| Schema Registry | 8085 | http://localhost:8085/subjects |
+| Kafka UI | 8090 | http://localhost:8090 |
 
-Data survives restarts: PostgreSQL uses the `postgres_data` volume and Temporal the `temporal_data` volume. `docker compose down` keeps both; add `-v` to delete them.
+Data survives restarts: PostgreSQL uses the `postgres_data` volume and Temporal the `temporal_data` volume. `docker compose down` keeps both; add `-v` to delete them. Kafka has no volume, so its topics and the registered schemas are recreated empty after `docker compose down` (events already marked processed in PostgreSQL are not republished).
 
 ### Seeded admin
 
@@ -99,6 +114,7 @@ Log in with `POST /auth/login` on port 8081 and send the returned `access_token`
 | `PORT`, `INTERNAL_PORT` | all | 8081/9081, 8082/9082, 8083/9083 | Public and internal listeners |
 | `SKIP_LIQUIBASE` | all | unset (Compose sets `true`) | `true` when a separate Liquibase job migrates the database |
 | `OUTBOX_POLL_INTERVAL`, `OUTBOX_BATCH_SIZE` | all | `1s`, `100` | Outbox relay tuning |
+| `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL` | all | unset (Compose sets `kafka:9092` and `http://schema-registry:8081`) | Comma-separated brokers and the registry URL. With `KAFKA_BROKERS` unset the relay logs events instead of publishing them; with it set, `SCHEMA_REGISTRY_URL` is required or the service refuses to start. An unreachable broker or registry at startup is not fatal: publishing is retried every poll |
 | `TEMPORAL_HOSTPORT`, `TEMPORAL_NAMESPACE` | course-service | `localhost:7233`, `default` | Temporal connection; the task queue is fixed to `course-service` |
 | `COURSE_SERVICE_URL` | enrollment-service | `http://course-service:9082` | course-service internal listener |
 
@@ -170,7 +186,7 @@ Module and lesson positions are kept contiguous (1..n) and shift automatically, 
 |---|---|---|---|
 | 1 | Services, auth and data model | Three Go services in separate modules, schema per service with Liquibase, JWT authentication with refresh rotation and roles, user, course and enrollment APIs, Docker Compose | Done |
 | 2 | Reliability and publishing workflow | Transactional outbox and relay, token-based identity, protected internal API, modules and lessons, course status model, enrollment rules (seat limits, cancel, history), Temporal publishing workflow, course update | Done |
-| 3 | Events, analytics and observability | Kafka, background workers, analytics, logs, tracing and metrics | Not started |
+| 3 | Events, analytics and observability | Kafka event publishing (done); consumers, background workers, analytics, logs, tracing and metrics (not started) | In progress |
 
 ## Project structure
 
@@ -180,7 +196,7 @@ docs/
   PRD.md                  product requirements and traceability
   TECHNICAL.md            architecture, data model, flows, decisions
 smartcourse/
-  libs/common/            shared module: auth, errors, httpclient, httpserver, logger, outbox
+  libs/common/            shared module: auth, errors, httpclient, httpserver, kafka, logger, outbox
   services/
     user-service/         cmd, config, routes, handlers, services, repositories,
     course-service/       persistence, mappers, domain, migrations, liquibase

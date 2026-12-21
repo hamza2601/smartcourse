@@ -21,6 +21,7 @@ type Config struct {
 	InternalAPIKey string
 
 	Outbox OutboxConfig
+	Kafka  KafkaConfig
 
 	// CourseServiceURL is course-service's internal listener (/internal/*).
 	CourseServiceURL string
@@ -43,6 +44,10 @@ func LoadConfig() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	kafkaCfg, err := loadKafkaConfig()
+	if err != nil {
+		return nil, err
+	}
 	internalKey, err := loadInternalAPIKey(env)
 	if err != nil {
 		return nil, err
@@ -60,6 +65,7 @@ func LoadConfig() (*Config, error) {
 		InternalAPIKey: internalKey,
 
 		Outbox: outboxCfg,
+		Kafka:  kafkaCfg,
 
 		CourseServiceURL: getEnv("COURSE_SERVICE_URL", "http://course-service:9082"),
 

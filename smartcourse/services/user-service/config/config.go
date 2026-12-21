@@ -21,6 +21,7 @@ type Config struct {
 	InternalAPIKey string
 
 	Outbox OutboxConfig
+	Kafka  KafkaConfig
 
 	Env           string
 	JWT           JWTConfig
@@ -37,6 +38,10 @@ func LoadConfig() (*Config, error) {
 		return nil, err
 	}
 	outboxCfg, err := loadOutboxConfig()
+	if err != nil {
+		return nil, err
+	}
+	kafkaCfg, err := loadKafkaConfig()
 	if err != nil {
 		return nil, err
 	}
@@ -57,6 +62,7 @@ func LoadConfig() (*Config, error) {
 		InternalAPIKey: internalKey,
 
 		Outbox: outboxCfg,
+		Kafka:  kafkaCfg,
 
 		Env:           env,
 		JWT:           jwtCfg,

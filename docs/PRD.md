@@ -43,8 +43,8 @@ Goals:
 | FR-16 | Enrollment initialises the student's lesson progress. |
 | FR-17 | Enrollment triggers analytics updates and notifications. |
 | FR-18 | Enrollment processing is idempotent, applies backpressure under load and recovers from failures. |
-| FR-19 | Domain events are written to a per-service outbox in the same transaction as the change and delivered by a relay at least once. |
-| FR-20 | Events are published to Kafka and consumed asynchronously by background workers. |
+| FR-19 | Domain events are written to a per-service outbox in the same transaction as the change and delivered by a relay at least once, to Kafka (topic per aggregate, key = aggregate id, JSON Schema registered in the Schema Registry) or to the log when Kafka is not configured. |
+| FR-20 | Events are published to Kafka and consumed asynchronously by background workers. Publishing is done; consumers and workers are planned. |
 | FR-21 | Analytics: total students, total instructors, courses published, enrollments over time, completion rate, average time to complete, most popular courses, average courses per student, failed events. |
 
 ## 4. Non-functional requirements
@@ -69,7 +69,7 @@ Goals:
 |---|---|---|
 | 1 | Three services in separate modules; schema per service with Liquibase; JWT authentication, refresh rotation and roles; user, course and enrollment APIs; Docker Compose | Done |
 | 2 | Transactional outbox and relay; identity from the token; protected internal API; modules and lessons; status model with `ready` and `publishing`; enrollment rules, cancel and history; Temporal publishing workflow with rollback; course update | Done |
-| 3 | Kafka publishing and consumers; background workers; enrollment workflow with progress initialisation; analytics; logs, tracing and metrics; real search index, cache and analytics steps | Not started |
+| 3 | Kafka publishing (done) and consumers (planned); background workers; enrollment workflow with progress initialisation; analytics; logs, tracing and metrics; real search index, cache and analytics steps | Not started |
 
 ## 6. Traceability
 
@@ -95,14 +95,14 @@ Paths are relative to `smartcourse/`.
 | FR-16 | Table `lesson_progress` and its model exist; nothing writes to it | Planned (Week 3) |
 | FR-17 | None | Planned (Week 3) |
 | FR-18 | Duplicate enrollments are prevented by the transaction and a partial unique index (`services/enrollment-service/repositories/enrollment_repository.go`, migration 001); no enrollment workflow, backpressure or recovery | Partial |
-| FR-19 | `libs/common/outbox/`, `outbox_events` migrations in every service | Done |
-| FR-20 | `Publisher` interface in `libs/common/outbox/relay.go` with a logging implementation only; no Kafka and no workers | Planned (Week 3) |
+| FR-19 | `libs/common/outbox/`, `outbox_events` migrations in every service, `libs/common/kafka/`, `services/*/schemas/`, `services/*/config/kafka_config.go`, `docker-compose.yml` | Done |
+| FR-20 | Publishing: `libs/common/kafka/publisher.go` wired in `services/*/cmd/main.go`. Consumers and background workers: none | Partial (publishing done; consumers and workers Planned, Week 3) |
 | FR-21 | None | Planned (Week 3) |
 | NFR-1 | `libs/common/auth/`, `services/*/config/jwt_config.go`, `services/*/config/internal_config.go`, `docker-compose.yml` (internal ports not published) | Done |
 | NFR-2 | `libs/common/outbox/outbox.go`, `services/enrollment-service/repositories/enrollment_repository.go` | Done |
 | NFR-3 | `services/*/go.mod`, `services/*/migrations/`, `services/*/persistence/` | Done |
 | NFR-4 | `services/course-service/workflows/` | Done |
-| NFR-5 | `libs/common/outbox/relay.go`; delivery goes to the log only until Kafka exists | Partial |
+| NFR-5 | `libs/common/outbox/relay.go`, `libs/common/kafka/publisher.go`; at-least-once delivery to Kafka, retried every poll; no dead-lettering or backoff | Partial |
 | NFR-6 | `libs/common/logger/logger.go` | Done |
 | NFR-7 | None | Planned (Week 3) |
 | NFR-8 | None | Planned (Week 3) |

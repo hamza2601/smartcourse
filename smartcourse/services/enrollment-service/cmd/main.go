@@ -2,19 +2,23 @@ package main
 
 import (
 	"context"
+	"io"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 
 	"smartcourse/libs/common/httpserver"
+	"smartcourse/libs/common/kafka"
 	"smartcourse/libs/common/logger"
 	"smartcourse/libs/common/outbox"
 	"smartcourse/services/enrollment-service/config"
 	"smartcourse/services/enrollment-service/database"
 	"smartcourse/services/enrollment-service/persistence"
 	"smartcourse/services/enrollment-service/routes"
+	"smartcourse/services/enrollment-service/schemas"
 )
 
 func main() {
@@ -45,10 +49,17 @@ func run() error {
 	public, internal := routes.SetupEnrollmentServiceRoutes(db.DB, cfg)
 
 	lg := logger.New("enrollment-service")
+	publisher, err := newPublisher(cfg, lg)
+	if err != nil {
+		return err
+	}
+	if closer, ok := publisher.(io.Closer); ok {
+		defer closer.Close()
+	}
 	relay := &outbox.Relay{
 		DB:           db.DB,
 		Table:        persistence.OutboxTable,
-		Publisher:    outbox.LogPublisher{Logger: lg},
+		Publisher:    publisher,
 		PollInterval: cfg.Outbox.PollInterval,
 		BatchSize:    cfg.Outbox.BatchSize,
 		Logger:       lg,
@@ -69,4 +80,29 @@ func run() error {
 	stop()
 	<-relayDone
 	return err
+}
+
+// newPublisher returns the Kafka publisher when KAFKA_BROKERS is set, and the
+// logging publisher otherwise. The Kafka client connects lazily, so an
+// unreachable broker or registry does not stop the service from starting.
+func newPublisher(cfg *config.Config, lg *slog.Logger) (outbox.Publisher, error) {
+	if !cfg.Kafka.Enabled() {
+		lg.Info("KAFKA_BROKERS not set: outbox events are logged, not published")
+		return outbox.LogPublisher{Logger: lg}, nil
+	}
+	schemaSet, err := schemas.Load()
+	if err != nil {
+		return nil, err
+	}
+	publisher, err := kafka.NewPublisher(kafka.Config{
+		Brokers:           cfg.Kafka.Brokers,
+		SchemaRegistryURL: cfg.Kafka.SchemaRegistryURL,
+		Source:            "enrollment-service",
+		Schemas:           schemaSet,
+	})
+	if err != nil {
+		return nil, err
+	}
+	lg.Info("outbox events are published to Kafka", "brokers", cfg.Kafka.Brokers, "schema_registry", cfg.Kafka.SchemaRegistryURL)
+	return publisher, nil
 }

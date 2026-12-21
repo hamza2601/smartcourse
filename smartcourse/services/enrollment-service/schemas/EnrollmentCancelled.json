@@ -1,0 +1,13 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "EnrollmentCancelled",
+  "description": "A student cancelled an active enrollment.",
+  "type": "object",
+  "properties": {
+    "enrollment_id": { "type": "string", "format": "uuid" },
+    "student_id": { "type": "string", "format": "uuid" },
+    "course_id": { "type": "string", "format": "uuid" },
+    "status": { "type": "string" }
+  },
+  "required": ["enrollment_id", "student_id", "course_id", "status"]
+}

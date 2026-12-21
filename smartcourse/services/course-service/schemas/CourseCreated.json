@@ -1,0 +1,14 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CourseCreated",
+  "description": "An instructor created a draft course.",
+  "type": "object",
+  "properties": {
+    "course_id": { "type": "string", "format": "uuid" },
+    "instructor_id": { "type": "string", "format": "uuid" },
+    "name": { "type": "string" },
+    "status": { "type": "string" },
+    "enrollment_limit": { "type": ["integer", "null"] }
+  },
+  "required": ["course_id", "instructor_id", "name", "status", "enrollment_limit"]
+}

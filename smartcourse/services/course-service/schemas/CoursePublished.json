@@ -1,0 +1,13 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CoursePublished",
+  "description": "The publish workflow finished and the course is ready.",
+  "type": "object",
+  "properties": {
+    "course_id": { "type": "string", "format": "uuid" },
+    "instructor_id": { "type": "string", "format": "uuid" },
+    "name": { "type": "string" },
+    "enrollment_limit": { "type": ["integer", "null"] }
+  },
+  "required": ["course_id", "instructor_id", "name", "enrollment_limit"]
+}
