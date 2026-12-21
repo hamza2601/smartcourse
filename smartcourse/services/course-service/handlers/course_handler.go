@@ -2,6 +2,8 @@ package handlers
 
 import (
 	"errors"
+	"fmt"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -177,14 +179,44 @@ func (ch *CourseHandler) GetCourse(c *gin.Context) {
 	c.JSON(200, course)
 }
 
+// ListCourses lists the ready courses, newest first, one page at a time.
 func (ch *CourseHandler) ListCourses(c *gin.Context) {
 	ctx := c.Request.Context()
 
-	courses, err := ch.Service.ListCourses(ctx)
+	page, err := intQuery(c, "page", 1)
 	if err != nil {
-		c.JSON(500, gin.H{"error": "internal server error"})
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+	pageSize, err := intQuery(c, "page_size", services.DefaultPageSize)
+	if err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
 
-	c.JSON(200, courses)
+	result, err := ch.Service.ListCourses(ctx, page, pageSize)
+	if err != nil {
+		var dbErr *apperrors.DatabaseError
+		if errors.As(err, &dbErr) {
+			c.JSON(500, gin.H{"error": "internal server error"})
+			return
+		}
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(200, result)
+}
+
+// intQuery reads an integer query parameter, or returns def when it is absent.
+func intQuery(c *gin.Context, name string, def int) (int, error) {
+	raw, present := c.GetQuery(name)
+	if !present {
+		return def, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be an integer", name)
+	}
+	return n, nil
 }

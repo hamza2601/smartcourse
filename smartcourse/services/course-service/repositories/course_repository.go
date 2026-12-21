@@ -63,12 +63,21 @@ func (cr *CourseRepository) GetCoursesByInstructor(ctx context.Context, instruct
 	return coursesToDomain(coursesDB), nil
 }
 
-func (cr *CourseRepository) ListAllCourses(ctx context.Context) ([]domain.Course, error) {
-	var coursesDB []persistence.CourseDB
-	if err := cr.DB.WithContext(ctx).Find(&coursesDB).Error; err != nil {
-		return nil, &apperrors.DatabaseError{Operation: "list courses", Err: err}
+// ListReadyCourses returns one page of the ready courses, newest first, and the
+// total number of ready courses.
+func (cr *CourseRepository) ListReadyCourses(ctx context.Context, limit, offset int) ([]domain.Course, int64, error) {
+	db := cr.DB.WithContext(ctx).Model(&persistence.CourseDB{}).Where("status = ?", domain.CourseStatusReady)
+
+	var total int64
+	if err := db.Count(&total).Error; err != nil {
+		return nil, 0, &apperrors.DatabaseError{Operation: "count ready courses", Err: err}
 	}
-	return coursesToDomain(coursesDB), nil
+
+	var coursesDB []persistence.CourseDB
+	if err := db.Order("created_at DESC, id DESC").Limit(limit).Offset(offset).Find(&coursesDB).Error; err != nil {
+		return nil, 0, &apperrors.DatabaseError{Operation: "list ready courses", Err: err}
+	}
+	return coursesToDomain(coursesDB), total, nil
 }
 
 // UpdateCourseStatus is a conditional update so concurrent transitions cannot

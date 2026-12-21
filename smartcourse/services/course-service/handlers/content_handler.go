@@ -249,6 +249,7 @@ func writeContentError(c *gin.Context, err error) {
 		notOwned       *apperrors.CourseNotOwnedError
 		notEditable    *apperrors.CourseNotEditableError
 		positionTaken  *apperrors.PositionConflictError
+		outOfRange     *apperrors.PositionOutOfRangeError
 		dbErr          *apperrors.DatabaseError
 	)
 	switch {
@@ -262,6 +263,8 @@ func writeContentError(c *gin.Context, err error) {
 		c.JSON(403, gin.H{"error": "only the course's instructor can change its content"})
 	case errors.As(err, &notEditable):
 		c.JSON(409, gin.H{"error": notEditable.Error()})
+	case errors.As(err, &outOfRange):
+		c.JSON(400, gin.H{"error": outOfRange.Error()})
 	case errors.As(err, &positionTaken):
 		c.JSON(409, gin.H{"error": positionTaken.Error()})
 	case errors.As(err, &dbErr):

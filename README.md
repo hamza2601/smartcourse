@@ -139,19 +139,21 @@ All public routes except login and refresh require a bearer access token. "Any" 
 | Method | Path | Role | Purpose |
 |---|---|---|---|
 | POST | `/api/v1/courses` | instructor | Create a draft course owned by the caller |
-| GET | `/api/v1/courses` | any | List courses |
+| GET | `/api/v1/courses` | any | List ready courses only, newest first, paginated: `page` (default 1, minimum 1) and `page_size` (default 20, maximum 100); invalid values give 400. Returns `{"data":[...],"page":n,"page_size":n,"total":n,"total_pages":n}`; a page past the end has `data: []` |
 | GET | `/api/v1/courses/:id` | any | Get a course |
 | PUT | `/api/v1/courses/:id` | instructor (owner) | Update name, description or enrollment limit of a draft or ready course |
 | POST | `/api/v1/courses/:id/publish` | instructor (owner) | Start the publishing workflow; returns 202 |
-| POST | `/api/v1/courses/:id/modules` | instructor (owner) | Add a module |
+| POST | `/api/v1/courses/:id/modules` | instructor (owner) | Add a module; `position` omitted appends, otherwise it must be 1 to count+1 and later modules shift down |
 | GET | `/api/v1/courses/:id/modules` | any | List modules (non-owners only once the course is ready) |
 | GET | `/api/v1/courses/:id/content` | any | Modules with their lessons (non-owners only once ready) |
-| PUT | `/api/v1/modules/:moduleId` | instructor (owner) | Update a module |
-| DELETE | `/api/v1/modules/:moduleId` | instructor (owner) | Delete a module |
-| POST | `/api/v1/modules/:moduleId/lessons` | instructor (owner) | Add a lesson |
+| PUT | `/api/v1/modules/:moduleId` | instructor (owner) | Update a module; a `position` from 1 to count moves it and shifts the modules in between |
+| DELETE | `/api/v1/modules/:moduleId` | instructor (owner) | Delete a module; later modules move up to close the gap |
+| POST | `/api/v1/modules/:moduleId/lessons` | instructor (owner) | Add a lesson; positions behave as for modules |
 | GET | `/api/v1/modules/:moduleId/lessons` | any | List lessons (non-owners only once ready) |
 | PUT | `/api/v1/lessons/:lessonId` | instructor (owner) | Update a lesson |
 | DELETE | `/api/v1/lessons/:lessonId` | instructor (owner) | Delete a lesson |
+
+Module and lesson positions are kept contiguous (1..n) and shift automatically, so an occupied position is never a 409; a position outside the allowed range is a 400.
 
 ### enrollment-service (:8083)
 

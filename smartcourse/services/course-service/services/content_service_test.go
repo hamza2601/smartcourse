@@ -18,6 +18,10 @@ type fakeContentStore struct {
 	courses *fakeCourseStore
 	modules map[uuid.UUID]*domain.Module
 	lessons map[uuid.UUID]*domain.Lesson
+
+	// positions passed to UpdateModule / UpdateLesson (0 = "unchanged").
+	updatedModulePositions []int
+	updatedLessonPositions []int
 }
 
 func newFakeContentStore(courses *fakeCourseStore) *fakeContentStore {
@@ -62,6 +66,10 @@ func (f *fakeContentStore) GetModuleWithCourse(_ context.Context, id uuid.UUID) 
 }
 
 func (f *fakeContentStore) UpdateModule(_ context.Context, m *domain.Module) error {
+	f.updatedModulePositions = append(f.updatedModulePositions, m.Position)
+	if m.Position == 0 { // unchanged, like the real store
+		m.Position = f.modules[m.ID].Position
+	}
 	f.modules[m.ID] = m
 	return nil
 }
@@ -100,6 +108,10 @@ func (f *fakeContentStore) GetLessonWithCourse(_ context.Context, id uuid.UUID) 
 }
 
 func (f *fakeContentStore) UpdateLesson(_ context.Context, l *domain.Lesson) error {
+	f.updatedLessonPositions = append(f.updatedLessonPositions, l.Position)
+	if l.Position == 0 { // unchanged, like the real store
+		l.Position = f.lessons[l.ID].Position
+	}
 	f.lessons[l.ID] = l
 	return nil
 }
@@ -396,5 +408,34 @@ func TestPositionValidation(t *testing.T) {
 	}
 	if _, err := f.svc.CreateModule(ctx, f.owner, f.courseID, "x", intPtr(1)); err != nil {
 		t.Errorf("position 1 should be accepted: %v", err)
+	}
+}
+
+// A title or content edit must not carry the old position to the store, which
+// would be read as a move and could undo a concurrent reorder.
+func TestUpdateWithoutPositionLeavesPositionToTheStore(t *testing.T) {
+	f := newContentFixture(domain.CourseStatusDraft)
+	ctx := context.Background()
+
+	module, err := f.svc.UpdateModule(ctx, f.owner, f.moduleID, strPtr("T"), nil)
+	if err != nil || module.Position != 1 {
+		t.Fatalf("title-only module update: %+v, %v; want position kept at 1", module, err)
+	}
+	lesson, err := f.svc.UpdateLesson(ctx, f.owner, f.lessonID, strPtr("T"), nil, nil)
+	if err != nil || lesson.Position != 1 {
+		t.Fatalf("title-only lesson update: %+v, %v; want position kept at 1", lesson, err)
+	}
+	if _, err := f.svc.UpdateModule(ctx, f.owner, f.moduleID, nil, intPtr(2)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.UpdateLesson(ctx, f.owner, f.lessonID, nil, nil, intPtr(2)); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := f.store.updatedModulePositions; len(got) != 2 || got[0] != 0 || got[1] != 2 {
+		t.Fatalf("positions passed to UpdateModule = %v, want [0 2]", got)
+	}
+	if got := f.store.updatedLessonPositions; len(got) != 2 || got[0] != 0 || got[1] != 2 {
+		t.Fatalf("positions passed to UpdateLesson = %v, want [0 2]", got)
 	}
 }

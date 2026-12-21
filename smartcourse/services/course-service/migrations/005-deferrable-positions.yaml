@@ -1,0 +1,44 @@
+databaseChangeLog:
+  - changeSet:
+      id: 005-deferrable-positions
+      author: smartcourse
+      changes:
+        # Position changes shift sibling rows, which passes through duplicate
+        # positions mid-statement. Deferred uniqueness is checked at COMMIT.
+        - sql:
+            sql: ALTER TABLE course_service.modules DROP CONSTRAINT uq_modules_course_position
+        - sql:
+            sql: >
+              ALTER TABLE course_service.modules
+              ADD CONSTRAINT uq_modules_course_position
+              UNIQUE (course_id, position) DEFERRABLE INITIALLY DEFERRED
+        - sql:
+            sql: ALTER TABLE course_service.lessons DROP CONSTRAINT uq_lessons_module_position
+        - sql:
+            sql: >
+              ALTER TABLE course_service.lessons
+              ADD CONSTRAINT uq_lessons_module_position
+              UNIQUE (module_id, position) DEFERRABLE INITIALLY DEFERRED
+        # Serves the paginated list of ready courses, newest first.
+        - sql:
+            sql: >
+              CREATE INDEX idx_courses_ready_created
+              ON course_service.courses (created_at DESC, id DESC)
+              WHERE status = 'ready'
+      rollback:
+        - sql:
+            sql: DROP INDEX course_service.idx_courses_ready_created
+        - sql:
+            sql: ALTER TABLE course_service.lessons DROP CONSTRAINT uq_lessons_module_position
+        - sql:
+            sql: >
+              ALTER TABLE course_service.lessons
+              ADD CONSTRAINT uq_lessons_module_position
+              UNIQUE (module_id, position)
+        - sql:
+            sql: ALTER TABLE course_service.modules DROP CONSTRAINT uq_modules_course_position
+        - sql:
+            sql: >
+              ALTER TABLE course_service.modules
+              ADD CONSTRAINT uq_modules_course_position
+              UNIQUE (course_id, position)

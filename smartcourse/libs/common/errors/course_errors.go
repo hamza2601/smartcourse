@@ -90,3 +90,15 @@ type PositionConflictError struct {
 func (e *PositionConflictError) Error() string {
 	return fmt.Sprintf("position %d is already in use", e.Position)
 }
+
+// PositionOutOfRangeError: a module or lesson position outside the range the
+// parent currently allows (1 to the number of siblings, or one more on create).
+type PositionOutOfRangeError struct {
+	Position int
+	Min      int
+	Max      int
+}
+
+func (e *PositionOutOfRangeError) Error() string {
+	return fmt.Sprintf("position %d is out of range: it must be between %d and %d", e.Position, e.Min, e.Max)
+}

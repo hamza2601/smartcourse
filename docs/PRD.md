@@ -27,12 +27,12 @@ Goals:
 |---|---|
 | FR-1 | An admin creates users with the role student, instructor or admin; every route enforces the roles allowed to call it. The first admin is seeded from configuration. |
 | FR-2 | Users authenticate with email and password and receive a short-lived access token and a refresh token; refresh tokens rotate on use and a reused token revokes its family. |
-| FR-3 | An instructor creates a course (name, description, optional enrollment limit) and can update these fields of a draft or ready course. Any authenticated user can list and read courses. |
+| FR-3 | An instructor creates a course (name, description, optional enrollment limit) and can update these fields of a draft or ready course. Any authenticated user can read a course by id. The course list shows only ready courses, newest first, with `page` and `page_size` pagination (default 20, maximum 100). |
 | FR-4 | The owning instructor manages ordered modules and lessons of a draft or ready course; non-owners can read the content only once the course is ready. |
 | FR-5 | Only students enroll, only in a ready course, only once at a time (no duplicate active enrollment), and only while seats remain under the course's enrollment limit (no limit means unlimited). |
 | FR-6 | A student lists their own enrollment history (newest first) and cancels an active enrollment, which releases the seat; a cancelled student can enroll again. Only the student or an admin can read an enrollment. |
 | FR-7 | Publishing is a workflow started by the instructor (HTTP 202). The course moves draft or ready to publishing, runs the steps below, and ends ready. A second publish of the same course while one runs is rejected. |
-| FR-8 | Publishing validates course metadata: non-empty description, no module without lessons, no lesson with an empty title. |
+| FR-8 | Publishing validates course metadata: non-empty description, at least one module, no module without lessons, no lesson with an empty title. |
 | FR-9 | Publishing verifies assets: every lesson has non-empty content. |
 | FR-10 | Publishing updates the search index. |
 | FR-11 | Publishing refreshes the cache. |

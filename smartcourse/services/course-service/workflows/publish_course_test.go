@@ -77,6 +77,26 @@ func TestPublishCourseWorkflowValidationFailureReverts(t *testing.T) {
 	env.AssertNotCalled(t, "FinalizePublishing", mock.Anything, mock.Anything)
 }
 
+func TestPublishCourseWorkflowNoModulesRevertsToPreviousStatus(t *testing.T) {
+	env, a := newEnv(t)
+	env.OnActivity(a.BeginPublishing, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(a.ValidateCourse, mock.Anything, mock.Anything).Return(nonRetryable("course validation failed: course has no modules"))
+	var got RevertInput
+	env.OnActivity(a.RevertPublishing, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, in RevertInput) error { got = in; return nil })
+	in := PublishCourseInput{CourseID: uuid.New(), PreviousStatus: "ready"}
+
+	env.ExecuteWorkflow(PublishCourseWorkflow, in)
+
+	if env.GetWorkflowError() == nil {
+		t.Fatal("workflow should fail")
+	}
+	want := RevertInput{CourseID: in.CourseID, PreviousStatus: "ready", Reason: "course validation failed: course has no modules"}
+	if got != want {
+		t.Fatalf("revert input = %+v, want %+v", got, want)
+	}
+}
+
 func TestPublishCourseWorkflowFanOutFailureReverts(t *testing.T) {
 	env, a := newEnv(t)
 	env.OnActivity(a.BeginPublishing, mock.Anything, mock.Anything).Return(nil)

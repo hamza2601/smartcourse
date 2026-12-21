@@ -18,7 +18,10 @@ const maxTitleLength = 255
 
 // ContentStore is satisfied by *repositories.ContentRepository; it is an
 // interface so the service can be tested without a database. A zero Position
-// on create means "omitted": the store assigns the next free position.
+// on create means "omitted": the store appends. On update it means "unchanged".
+// A non-zero position on create or update must be within the parent's current
+// range (PositionOutOfRangeError otherwise); the store shifts siblings so
+// positions stay contiguous.
 type ContentStore interface {
 	CreateModule(ctx context.Context, module *domain.Module) error
 	ListModules(ctx context.Context, courseID uuid.UUID) ([]domain.Module, error)
@@ -116,6 +119,9 @@ func (cs *ContentService) UpdateModule(ctx context.Context, callerID, moduleID u
 	if title != nil {
 		module.Title = *title
 	}
+	// Position 0 tells the store to leave the position as it is; passing the
+	// loaded position back could undo a concurrent reorder.
+	module.Position = 0
 	if position != nil {
 		module.Position = *position
 	}
@@ -200,6 +206,8 @@ func (cs *ContentService) UpdateLesson(ctx context.Context, callerID, lessonID u
 	if content != nil {
 		lesson.Content = *content
 	}
+	// Position 0 tells the store to leave the position as it is (see UpdateModule).
+	lesson.Position = 0
 	if position != nil {
 		lesson.Position = *position
 	}

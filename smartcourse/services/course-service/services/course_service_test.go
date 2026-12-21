@@ -3,7 +3,9 @@ package services
 import (
 	"context"
 	"errors"
+	"sort"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -17,6 +19,8 @@ type fakeCourseStore struct {
 	courses map[uuid.UUID]*domain.Course
 	events  []outbox.Event
 	created []*domain.Course
+
+	lastLimit, lastOffset int
 }
 
 func newFakeCourseStore() *fakeCourseStore {
@@ -39,7 +43,22 @@ func (f *fakeCourseStore) GetCourseByID(_ context.Context, id uuid.UUID) (*domai
 	return &copy, nil
 }
 
-func (f *fakeCourseStore) ListAllCourses(context.Context) ([]domain.Course, error) { return nil, nil }
+// ListReadyCourses filters ready courses, newest first, and records the page asked for.
+func (f *fakeCourseStore) ListReadyCourses(_ context.Context, limit, offset int) ([]domain.Course, int64, error) {
+	f.lastLimit, f.lastOffset = limit, offset
+	var ready []domain.Course
+	for _, c := range f.courses {
+		if c.Status == domain.CourseStatusReady {
+			ready = append(ready, *c)
+		}
+	}
+	sort.Slice(ready, func(i, j int) bool { return ready[i].CreatedAt.After(ready[j].CreatedAt) })
+	total := int64(len(ready))
+	if offset >= len(ready) {
+		return nil, total, nil
+	}
+	return ready[offset:min(offset+limit, len(ready))], total, nil
+}
 
 // UpdateCourse mimics the repository: it only changes draft or ready courses.
 func (f *fakeCourseStore) UpdateCourse(_ context.Context, id uuid.UUID, name, description *string, limit *int) (*domain.Course, error) {
@@ -285,4 +304,66 @@ func TestUpdateCourse(t *testing.T) {
 			t.Fatalf("want CourseNotFoundError, got %v", err)
 		}
 	})
+}
+
+func TestListCourses(t *testing.T) {
+	store := newFakeCourseStore()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	// 5 ready courses (c0 oldest) and 3 drafts that must never be listed.
+	for i := 0; i < 8; i++ {
+		status := domain.CourseStatusReady
+		if i >= 5 {
+			status = domain.CourseStatusDraft
+		}
+		id := uuid.New()
+		store.courses[id] = &domain.Course{ID: id, Name: string(rune('a' + i)), Status: status, CreatedAt: base.Add(time.Duration(i) * time.Hour)}
+	}
+	svc := NewCourseService(store, nil)
+	ctx := context.Background()
+
+	page, err := svc.ListCourses(ctx, 1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 5 || page.TotalPages != 3 || page.Page != 1 || page.PageSize != 2 || len(page.Data) != 2 {
+		t.Fatalf("page 1: %+v", page)
+	}
+	if page.Data[0].Name != "e" || page.Data[1].Name != "d" {
+		t.Fatalf("not newest first: %s, %s", page.Data[0].Name, page.Data[1].Name)
+	}
+	if store.lastLimit != 2 || store.lastOffset != 0 {
+		t.Fatalf("store asked for limit %d offset %d, want 2 and 0", store.lastLimit, store.lastOffset)
+	}
+
+	last, err := svc.ListCourses(ctx, 3, 2)
+	if err != nil || len(last.Data) != 1 || last.Data[0].Name != "a" || store.lastOffset != 4 {
+		t.Fatalf("last page: %+v, %v (offset %d)", last, err, store.lastOffset)
+	}
+	past, err := svc.ListCourses(ctx, 9, 2)
+	if err != nil || past.Data == nil || len(past.Data) != 0 || past.Total != 5 || past.TotalPages != 3 {
+		t.Fatalf("page past the end: %+v, %v; want empty non-nil data and the real total", past, err)
+	}
+	exact, err := svc.ListCourses(ctx, 1, 5)
+	if err != nil || exact.TotalPages != 1 || len(exact.Data) != 5 {
+		t.Fatalf("exact fit: %+v, %v", exact, err)
+	}
+
+	empty, err := NewCourseService(newFakeCourseStore(), nil).ListCourses(ctx, 1, DefaultPageSize)
+	if err != nil || empty.Data == nil || len(empty.Data) != 0 || empty.Total != 0 || empty.TotalPages != 0 {
+		t.Fatalf("no courses: %+v, %v; want empty non-nil data, total 0, total_pages 0", empty, err)
+	}
+}
+
+func TestListCoursesValidation(t *testing.T) {
+	svc := NewCourseService(newFakeCourseStore(), nil)
+	for _, tc := range []struct{ page, size int }{
+		{0, 20}, {-1, 20}, {1, 0}, {1, -5}, {1, MaxPageSize + 1}, {1 << 40, MaxPageSize},
+	} {
+		if _, err := svc.ListCourses(context.Background(), tc.page, tc.size); err == nil {
+			t.Errorf("page %d, page_size %d: want an error", tc.page, tc.size)
+		}
+	}
+	if _, err := svc.ListCourses(context.Background(), 1, MaxPageSize); err != nil {
+		t.Errorf("page_size %d should be accepted: %v", MaxPageSize, err)
+	}
 }

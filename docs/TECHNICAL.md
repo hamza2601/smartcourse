@@ -116,7 +116,7 @@ erDiagram
 Constraints that matter:
 
 - `courses.status` is checked against `draft`, `publishing`, `ready`, `archived`; `enrollment_limit` is NULL (unlimited) or greater than 0.
-- `modules` is unique on (`course_id`, `position`) and `lessons` on (`module_id`, `position`); both foreign keys cascade on delete.
+- `modules` is unique on (`course_id`, `position`) and `lessons` on (`module_id`, `position`), both `DEFERRABLE INITIALLY DEFERRED` so the repository can shift positions inside one transaction; the check happens at commit. Both foreign keys cascade on delete. A partial index on `courses` (`created_at DESC, id DESC` where `status = 'ready'`) serves the public list.
 - `enrollments.status` is `active` or `cancelled`. A partial unique index on (`student_id`, `course_id`) where `status = 'active'` allows one active enrollment per student and course, while a cancelled one can be followed by a new enrollment.
 - `course_seats` is checked so that `taken >= 0` and `taken <= capacity`.
 - `lesson_progress` (statuses `not_started`, `in_progress`, `completed`) exists in the schema and as a model, but nothing writes to it yet. Planned.
@@ -214,7 +214,7 @@ sequenceDiagram
 - A second publish while one is running is rejected with 409 (workflow ID conflict policy FAIL); a finished workflow may be run again.
 - If `BeginPublishing` itself fails, nothing is reverted because nothing changed.
 - All four parallel steps run to completion, and the failure reasons are joined in a fixed order (VerifyAssets, UpdateSearchIndex, RefreshCache, InitAnalytics).
-- `ValidateCourse` collects every problem (empty description, module without lessons, lesson with empty title). `VerifyAssets` checks every lesson for non-empty content with a bounded number of goroutines and reports all empty ones in module and lesson order.
+- `ValidateCourse` collects every problem (empty description, no modules, module without lessons, lesson with empty title). `VerifyAssets` checks every lesson for non-empty content with a bounded number of goroutines and reports all empty ones in module and lesson order.
 - Activities run with a 30 second timeout and up to 3 attempts (5 for the revert); validation and status conflicts are non-retryable. The workflow execution timeout is 10 minutes.
 - If Temporal is unreachable at start, the worker is not started and publish answers 503 until the service is restarted.
 
@@ -261,6 +261,8 @@ stateDiagram-v2
 **Transactional outbox.** The event row is inserted in the same transaction as the business change, so an event exists if and only if the change committed. A relay polls unprocessed rows with `FOR UPDATE SKIP LOCKED` (safe with several replicas), publishes in `created_at` order and marks them processed; delivery is at least once. The `Publisher` interface is the seam where a Kafka publisher will replace `LogPublisher` (Planned).
 
 **Temporal for publishing, with idempotent activities.** Publishing has several steps and must be able to roll back cleanly, which Temporal gives through retries, timeouts and durable state. Activities can run more than once, so each is safe to repeat: `BeginPublishing` accepts a course that is already publishing, `FinalizePublishing` accepts one that is already ready, and `RevertPublishing` does nothing when the course is no longer publishing. Status changes are guarded UPDATEs (`WHERE status = ...`), so a lost race is detected rather than overwritten.
+
+**Deferrable positions with shifting.** Module and lesson positions are kept contiguous by the repository, not by the client. Each create, move or delete runs in one transaction that first locks the parent row (`SELECT ... FOR UPDATE` on the course or module), so concurrent reorders serialise. Creating at position p shifts later siblings up by one, moving shifts only the range between the old and new position, and deleting shifts later siblings down. A position outside 1..count+1 (create) or 1..count (move) is a `PositionOutOfRangeError`, returned as 400. The unique constraints are deferrable so the intermediate states of a shift (and swaps) are allowed; they are still checked at commit, and a surviving duplicate maps to `PositionConflictError` (409) as a safety net. Courses that already had gaps are not renumbered; the range rules compare against the actual count.
 
 **Atomic seat reservation.** Seats live in `course_seats` and are taken with one conditional UPDATE inside the enrollment transaction, so concurrent enrollments cannot exceed the limit, and a failure after the reservation rolls the seat back. A capacity change is picked up on the next enrollment and never drops below the seats already taken.
 

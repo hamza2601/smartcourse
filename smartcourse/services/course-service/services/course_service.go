@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/google/uuid"
@@ -18,7 +19,9 @@ import (
 type CourseStore interface {
 	CreateCourse(ctx context.Context, course *domain.Course, event outbox.Event) error
 	GetCourseByID(ctx context.Context, id uuid.UUID) (*domain.Course, error)
-	ListAllCourses(ctx context.Context) ([]domain.Course, error)
+	// ListReadyCourses returns one page of the ready courses, newest first, and
+	// the total number of ready courses.
+	ListReadyCourses(ctx context.Context, limit, offset int) ([]domain.Course, int64, error)
 	// UpdateCourse changes the non-nil fields, but only while the course is a
 	// draft or ready; otherwise it returns CourseNotEditableError (or
 	// CourseNotFoundError).
@@ -124,6 +127,45 @@ func (cs *CourseService) GetCourse(ctx context.Context, id uuid.UUID) (*domain.C
 	return cs.Repo.GetCourseByID(ctx, id)
 }
 
-func (cs *CourseService) ListCourses(ctx context.Context) ([]domain.Course, error) {
-	return cs.Repo.ListAllCourses(ctx)
+// CoursePage is one page of the ready-course list, as returned by the API.
+type CoursePage struct {
+	Data       []domain.Course `json:"data"`
+	Page       int             `json:"page"`
+	PageSize   int             `json:"page_size"`
+	Total      int64           `json:"total"`
+	TotalPages int             `json:"total_pages"`
+}
+
+const (
+	DefaultPageSize = 20
+	MaxPageSize     = 100
+)
+
+// ListCourses returns one page of the ready courses, newest first. page starts
+// at 1 and pageSize must be between 1 and MaxPageSize.
+func (cs *CourseService) ListCourses(ctx context.Context, page, pageSize int) (*CoursePage, error) {
+	if page < 1 {
+		return nil, fmt.Errorf("page must be at least 1")
+	}
+	if pageSize < 1 || pageSize > MaxPageSize {
+		return nil, fmt.Errorf("page_size must be between 1 and %d", MaxPageSize)
+	}
+	if int64(page-1)*int64(pageSize) > math.MaxInt32 {
+		return nil, fmt.Errorf("page is too large")
+	}
+
+	courses, total, err := cs.Repo.ListReadyCourses(ctx, pageSize, (page-1)*pageSize)
+	if err != nil {
+		return nil, err
+	}
+	if courses == nil {
+		courses = []domain.Course{}
+	}
+	return &CoursePage{
+		Data:       courses,
+		Page:       page,
+		PageSize:   pageSize,
+		Total:      total,
+		TotalPages: int((total + int64(pageSize) - 1) / int64(pageSize)),
+	}, nil
 }

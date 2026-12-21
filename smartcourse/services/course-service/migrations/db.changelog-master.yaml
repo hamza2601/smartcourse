@@ -11,3 +11,6 @@ databaseChangeLog:
   - include:
       file: 004-course-status-ready.yaml
       relativeToChangelogFile: true
+  - include:
+      file: 005-deferrable-positions.yaml
+      relativeToChangelogFile: true

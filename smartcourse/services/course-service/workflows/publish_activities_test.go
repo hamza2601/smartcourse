@@ -153,6 +153,19 @@ func TestValidateCourseReportsEveryProblem(t *testing.T) {
 		`module "Empty" has no lessons; module "Untitled" has a lesson with an empty title`)
 }
 
+func TestValidateCourseRequiresAModule(t *testing.T) {
+	a, courses := newActivities("publishing")
+
+	err := a.ValidateCourse(context.Background(), courses.course.ID)
+
+	assertNonRetryable(t, err, "course validation failed: course has no modules")
+
+	// Still reported together with the other problems.
+	courses.course.Description = ""
+	err = a.ValidateCourse(context.Background(), courses.course.ID)
+	assertNonRetryable(t, err, "course validation failed: course description is empty; course has no modules")
+}
+
 func TestVerifyAssetsListsEmptyLessonsInOrder(t *testing.T) {
 	// More lessons than the concurrency bound, listed out of position order.
 	var lessons []domain.Lesson

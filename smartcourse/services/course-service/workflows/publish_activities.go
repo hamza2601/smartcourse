@@ -81,8 +81,9 @@ func (a *PublishActivities) BeginPublishing(ctx context.Context, in PublishCours
 	return statusConflict(in.CourseID, current.Status, "cannot start publishing")
 }
 
-// ValidateCourse checks the course is complete enough to publish and reports
-// every problem it finds, not just the first.
+// ValidateCourse checks the course is complete enough to publish (a
+// description, at least one module, every module with lessons titled) and
+// reports every problem it finds, not just the first.
 func (a *PublishActivities) ValidateCourse(ctx context.Context, courseID uuid.UUID) error {
 	course, err := a.courses.GetCourseByID(ctx, courseID)
 	if err != nil {
@@ -96,6 +97,9 @@ func (a *PublishActivities) ValidateCourse(ctx context.Context, courseID uuid.UU
 	var problems []string
 	if strings.TrimSpace(course.Description) == "" {
 		problems = append(problems, "course description is empty")
+	}
+	if len(modules) == 0 {
+		problems = append(problems, "course has no modules")
 	}
 	for _, m := range modules {
 		if len(m.Lessons) == 0 {
